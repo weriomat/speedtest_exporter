@@ -31,6 +31,8 @@ Usage of speedtest_exporter:
     	Speedtest.net server ID to run test against, -1 will pick the closest server to your location (default -1)
   -timeout int
     	request timeout for the execution of the speedtest (default 60)
+  -version
+    	print version and exit
 
 ```
 
@@ -60,6 +62,8 @@ scrape_configs
 ```
 # HELP speedtest_download_speed_Bps Last download speedtest result
 # TYPE speedtest_download_speed_Bps gauge
+# HELP speedtest_exporter_build_info Build information about speedtest_exporter.
+# TYPE speedtest_exporter_build_info gauge
 # HELP speedtest_info Metadata about the speed test client and server
 # TYPE speedtest_info gauge
 # HELP speedtest_latency_seconds Measured latency on last speed test
