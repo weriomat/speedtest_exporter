@@ -35,6 +35,7 @@ func run(ctx context.Context) error {
 	serverID := flag.Int("server_id", -1, "Speedtest.net server ID to run test against, -1 will pick the closest server to your location")
 	serverFallback := flag.Bool("server_fallback", false, "If the server_id given is not available, should we fallback to closest available server")
 	requestTimeout := flag.Int("timeout", 60, "request timeout for the execution of the speedtest")
+	logLevel := flag.String("log-level", "info", "log level (panic, fatal, error, warn, info, debug, trace)")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 
@@ -42,6 +43,12 @@ func run(ctx context.Context) error {
 		fmt.Printf("speedtest_exporter version %s\n", version)
 		return nil
 	}
+
+	level, err := log.ParseLevel(*logLevel)
+	if err != nil {
+		return fmt.Errorf("Failed to set log level to %q: %v", *logLevel, err)
+	}
+	log.SetLevel(level)
 
 	exporter, err := exporter.New(*serverID, *serverFallback, time.Duration(*requestTimeout)*time.Second)
 	if err != nil {
