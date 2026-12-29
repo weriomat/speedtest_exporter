@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/coreos/go-systemd/v22/activation"
@@ -14,7 +17,8 @@ import (
 )
 
 const (
-	metricsPath = "/metrics"
+	metricsPath          = "/metrics"
+	shutdownDrainTimeout = 10 * time.Second
 )
 
 func main() {
@@ -23,6 +27,7 @@ func main() {
 	serverID := flag.Int("server_id", -1, "Speedtest.net server ID to run test against, -1 will pick the closest server to your location")
 	serverFallback := flag.Bool("server_fallback", false, "If the server_id given is not available, should we fallback to closest available server")
 	requestTimeout := flag.Int("timeout", 60, "request timeout for the execution of the speedtest")
+	shutdownAfterRequest := flag.Bool("shutdown-after-request", false, "shut down after handling a request (requires systemd socket activation)")
 	flag.Parse()
 
 	exporter, err := exporter.New(*serverID, *serverFallback, time.Duration(*requestTimeout)*time.Second)
@@ -33,7 +38,9 @@ func main() {
 	r := prometheus.NewRegistry()
 	r.MustRegister(exporter)
 
-	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`<html>
              <head><title>Speedtest Exporter</title></head>
              <body>
@@ -45,7 +52,7 @@ func main() {
              </html>`))
 	})
 
-	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		client := http.Client{
 			Timeout: 3 * time.Second,
 		}
@@ -59,7 +66,7 @@ func main() {
 		}
 	})
 
-	http.Handle(metricsPath, promhttp.HandlerFor(r, promhttp.HandlerOpts{
+	mux.Handle(metricsPath, promhttp.HandlerFor(r, promhttp.HandlerOpts{
 		MaxRequestsInFlight: 1,
 		Timeout:             time.Duration(*requestTimeout) * time.Second,
 	}))
@@ -72,16 +79,63 @@ func main() {
 	if len(listeners) == 1 {
 		log.Infof("Found systemd socket, listening on %s", listeners[0].Addr())
 
-		server := &http.Server{Handler: nil}
+		if *shutdownAfterRequest {
+			if err := serveOnce(listeners[0], mux); err != nil {
+				log.Fatal(err)
+			}
+		} else {
+			server := &http.Server{Handler: mux}
 
-		if err := server.Serve(listeners[0]); err != nil && err != http.ErrServerClosed {
-			log.Fatal(err)
+			if err := server.Serve(listeners[0]); err != nil && err != http.ErrServerClosed {
+				log.Fatal(err)
+			}
 		}
 	} else {
+		if *shutdownAfterRequest {
+			log.Warn("-shutdown-after-request has no effect without systemd socket activation")
+		}
+
 		addr := *listenAddress + ":" + *port
 
 		log.Infof("Listening on %s", addr)
 
-		log.Fatal(http.ListenAndServe(addr, nil))
+		log.Fatal(http.ListenAndServe(addr, mux))
 	}
+}
+
+// serveOnce serves requests on the systemd-activated socket and gracefully
+// shuts down after handling a request. The socket itself stays enabled in
+// systemd, which starts the service again on the next connection.
+func serveOnce(listener net.Listener, handler http.Handler) error {
+	var (
+		server       *http.Server
+		shutdownOnce sync.Once
+	)
+
+	server = &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handler.ServeHTTP(w, r)
+
+			// Shutdown waits for the handler to return and the response to be
+			// flushed, so this does not truncate the response.
+			shutdownOnce.Do(func() {
+				go func() {
+					ctx, cancel := context.WithTimeout(context.Background(), shutdownDrainTimeout)
+					defer cancel()
+
+					if err := server.Shutdown(ctx); err != nil {
+						log.Errorf("failed to gracefully shut down after request: %v", err)
+						_ = server.Close()
+					}
+				}()
+			})
+		}),
+	}
+
+	err := server.Serve(listener)
+	if err == http.ErrServerClosed {
+		return nil
+	}
+
+	return err
 }
