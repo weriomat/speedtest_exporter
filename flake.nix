@@ -40,6 +40,7 @@
             gopls
             gotools
             gofumpt
+            govulncheck
           ];
 
           shellHook = ''
