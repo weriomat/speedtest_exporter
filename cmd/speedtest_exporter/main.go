@@ -33,6 +33,7 @@ func main() {
 	serverFallback := flag.Bool("server_fallback", false, "If the server_id given is not available, should we fallback to closest available server")
 	requestTimeout := flag.Int("timeout", 60, "request timeout for the execution of the speedtest")
 	shutdownAfterRequest := flag.Bool("shutdown-after-request", false, "shut down after handling a request (requires systemd socket activation)")
+	logLevel := flag.String("log-level", "info", "log level (panic, fatal, error, warn, info, debug, trace)")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 
@@ -40,6 +41,12 @@ func main() {
 		fmt.Printf("speedtest_exporter version %s\n", version)
 		return
 	}
+
+	level, err := log.ParseLevel(*logLevel)
+	if err != nil {
+		log.Fatalf("invalid log level %q: %v", *logLevel, err)
+	}
+	log.SetLevel(level)
 
 	exporter, err := exporter.New(*serverID, *serverFallback, time.Duration(*requestTimeout)*time.Second)
 	if err != nil {

@@ -23,6 +23,8 @@ $ ./speedtest_exporter --help
 Usage of speedtest_exporter:
   -listen-address string
     	address to listen on (default "0.0.0.0")
+  -log-level string
+    	log level (panic, fatal, error, warn, info, debug, trace) (default "info")
   -port string
     	listening port to expose metrics on (default "9090")
   -server_fallback
