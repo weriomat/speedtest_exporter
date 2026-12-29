@@ -21,6 +21,11 @@ const (
 	shutdownDrainTimeout = 10 * time.Second
 )
 
+// version can be overridden at build time with:
+//
+//	-ldflags "-X main.version=1.2.3"
+var version = "dev"
+
 func main() {
 	listenAddress := flag.String("listen-address", "0.0.0.0", "address to listen on")
 	port := flag.String("port", "9090", "listening port to expose metrics on")
@@ -28,7 +33,13 @@ func main() {
 	serverFallback := flag.Bool("server_fallback", false, "If the server_id given is not available, should we fallback to closest available server")
 	requestTimeout := flag.Int("timeout", 60, "request timeout for the execution of the speedtest")
 	shutdownAfterRequest := flag.Bool("shutdown-after-request", false, "shut down after handling a request (requires systemd socket activation)")
+	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
+
+	if *showVersion {
+		fmt.Printf("speedtest_exporter version %s\n", version)
+		return
+	}
 
 	exporter, err := exporter.New(*serverID, *serverFallback, time.Duration(*requestTimeout)*time.Second)
 	if err != nil {
@@ -37,6 +48,15 @@ func main() {
 
 	r := prometheus.NewRegistry()
 	r.MustRegister(exporter)
+	r.MustRegister(prometheus.NewGaugeFunc(
+		prometheus.GaugeOpts{
+			Namespace:   "speedtest_exporter",
+			Name:        "build_info",
+			Help:        "Build information about speedtest_exporter.",
+			ConstLabels: prometheus.Labels{"version": version},
+		},
+		func() float64 { return 1 },
+	))
 
 	mux := http.NewServeMux()
 
