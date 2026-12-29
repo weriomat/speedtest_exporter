@@ -1,0 +1,12 @@
+[Unit]
+Description=Speedtest Exporter Socket
+Documentation=https://github.com/podocarp/speedtest_exporter
+
+[Socket]
+ListenStream=9090
+Accept=no
+NoDelay=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+
+[Install]
+WantedBy=sockets.target

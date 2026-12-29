@@ -29,6 +29,8 @@ Usage of speedtest_exporter:
     	If the server_id given is not available, should we fallback to closest available server
   -server_id int
     	Speedtest.net server ID to run test against, -1 will pick the closest server to your location (default -1)
+  -shutdown-after-request
+    	shut down after handling a request (requires systemd socket activation)
   -timeout int
     	request timeout for the execution of the speedtest (default 60)
 
@@ -37,6 +39,32 @@ Usage of speedtest_exporter:
 ### Binaries
 
 For pre-built binaries please take a look at the [releases](https://github.com/podocarp/speedtest_exporter/releases).
+
+### Systemd socket activation
+
+Example unit files are available in [`contrib/systemd`](contrib/systemd):
+
+- [`speedtest_exporter.socket`](contrib/systemd/speedtest_exporter.socket)
+- [`speedtest_exporter.service`](contrib/systemd/speedtest_exporter.service)
+
+Copy them to `/etc/systemd/system/`, adjust the `ExecStart` path if needed, then enable the socket:
+
+```bash
+systemctl daemon-reload
+systemctl enable --now speedtest_exporter.socket
+```
+
+The example service uses `-shutdown-after-request`, so it exits after each
+scrape. The socket stays active in systemd and starts the service again on the
+next connection. Leave out the flag if you prefer the service to remain running
+after the first request, or use `-idle-timeout=30s` instead to keep the service
+alive briefly after the last request before shutting down.
+
+Keep `Accept=no` in the socket unit (Go receives the listening socket) and do
+not set `Restart=always` in the service unit, as a clean exit after a request
+is expected. The example service is hardened with `DynamicUser=yes`,
+`ProtectSystem=strict`, `PrivateDevices=yes`, `NoNewPrivileges=yes`, restricted
+address families and a system call filter.
 
 ### Setup Prometheus to scrape `speedtest_exporter`
 
