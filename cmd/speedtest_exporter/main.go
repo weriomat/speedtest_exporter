@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/coreos/go-systemd/v22/activation"
 	"github.com/danopstech/speedtest_exporter/internal/exporter"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -62,5 +63,25 @@ func main() {
 		MaxRequestsInFlight: 1,
 		Timeout:             time.Duration(*requestTimeout) * time.Second,
 	}))
-	log.Fatal(http.ListenAndServe(*listenAddress+":"+*port, nil))
+
+	listeners, err := activation.Listeners()
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	if len(listeners) == 1 {
+		log.Infof("Found systemd socket, listening on %s", listeners[0].Addr())
+
+		server := &http.Server{Handler: nil}
+
+		if err := server.Serve(listeners[0]); err != nil && err != http.ErrServerClosed {
+			log.Fatal(err)
+		}
+	} else {
+		addr := *listenAddress + ":" + *port
+
+		log.Infof("Listening on %s", addr)
+
+		log.Fatal(http.ListenAndServe(addr, nil))
+	}
 }
