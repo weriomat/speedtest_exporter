@@ -1,9 +1,15 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/coreos/go-systemd/v22/activation"
@@ -14,10 +20,11 @@ import (
 )
 
 const (
-	metricsPath = "/metrics"
+	metricsPath          = "/metrics"
+	shutdownDrainTimeout = 10 * time.Second
 )
 
-func main() {
+func run(ctx context.Context) error {
 	listenAddress := flag.String("listen-address", "0.0.0.0", "address to listen on")
 	port := flag.String("port", "9090", "listening port to expose metrics on")
 	serverID := flag.Int("server_id", -1, "Speedtest.net server ID to run test against, -1 will pick the closest server to your location")
@@ -27,13 +34,15 @@ func main() {
 
 	exporter, err := exporter.New(*serverID, *serverFallback, time.Duration(*requestTimeout)*time.Second)
 	if err != nil {
-		panic(err)
+		return fmt.Errorf("Failed to create new exporter: %w", err)
 	}
 
 	r := prometheus.NewRegistry()
 	r.MustRegister(exporter)
 
-	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`<html>
              <head><title>Speedtest Exporter</title></head>
              <body>
@@ -45,7 +54,7 @@ func main() {
              </html>`))
 	})
 
-	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		client := http.Client{
 			Timeout: 3 * time.Second,
 		}
@@ -59,29 +68,90 @@ func main() {
 		}
 	})
 
-	http.Handle(metricsPath, promhttp.HandlerFor(r, promhttp.HandlerOpts{
+	mux.Handle(metricsPath, promhttp.HandlerFor(r, promhttp.HandlerOpts{
 		MaxRequestsInFlight: 1,
 		Timeout:             time.Duration(*requestTimeout) * time.Second,
 	}))
 
-	listeners, err := activation.Listeners()
+	rawListeners, err := activation.Listeners()
 	if err != nil {
-		log.Fatal(err)
+		return fmt.Errorf("systemd socket activation: %w", err)
 	}
 
-	if len(listeners) == 1 {
-		log.Infof("Found systemd socket, listening on %s", listeners[0].Addr())
+	// activation.Listeners() fills gaps with nil for non-stream sockets.
+	listeners := make([]net.Listener, 0, len(rawListeners))
+	for _, l := range rawListeners {
+		if l == nil {
+			continue
+		}
+		listeners = append(listeners, l)
+	}
 
-		server := &http.Server{Handler: nil}
+	if len(rawListeners) > 0 && len(listeners) == 0 {
+		return errors.New("systemd socket activation: no usable stream listeners")
+	}
 
-		if err := server.Serve(listeners[0]); err != nil && err != http.ErrServerClosed {
-			log.Fatal(err)
+	// One slot per Serve goroutine; enough for the single-listener fallback too.
+	serveErr := make(chan error, len(listeners)+1)
+
+	addr := *listenAddress + ":" + *port
+	server := &http.Server{
+		Addr:    addr,
+		Handler: mux,
+	}
+
+	if len(listeners) > 0 {
+		for _, l := range listeners {
+			log.Infof("Listening on %s", l.Addr().String())
+			go func() {
+				serveErr <- server.Serve(l)
+			}()
 		}
 	} else {
-		addr := *listenAddress + ":" + *port
+		go func() {
+			log.Infof("Listening on %s", addr)
+			serveErr <- server.ListenAndServe()
+		}()
+	}
 
-		log.Infof("Listening on %s", addr)
+	shutdownServer := func() error {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownDrainTimeout)
+		defer cancel()
 
-		log.Fatal(http.ListenAndServe(addr, nil))
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			_ = server.Close()
+			return fmt.Errorf("shut down server: %w", err)
+		}
+		return nil
+	}
+
+	select {
+	case <-ctx.Done():
+		log.Infof("shutting down with timeout %s", shutdownDrainTimeout)
+		return shutdownServer()
+
+	case err := <-serveErr:
+		// One listener stopped unexpectedly -> shut down all remaining listeners and drain any in-flight requests.
+		shutdownErr := shutdownServer()
+
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			if shutdownErr != nil {
+				return errors.Join(fmt.Errorf("serve: %w", err), shutdownErr)
+			}
+			return fmt.Errorf("serve: %w", err)
+		}
+		return shutdownErr
+	}
+}
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+
+	err := run(ctx)
+	stop()
+
+	if err != nil {
+		log.Errorf("Exporter failed: %s", err)
+		os.Exit(1)
 	}
 }
